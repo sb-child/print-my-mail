@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from print_my_mail import GitHubComment
+from print_my_mail import GitHubComment, GitHubWorkflow
 from print_my_mail.config import GitHubAccount
 from print_my_mail.deadletter import DeadLetterStore
 from print_my_mail.github import (
@@ -86,7 +86,8 @@ def test_notification_kind() -> None:
     )
     assert _notification_kind("Release", GitHubSubject()) == "release"
     assert _notification_kind("Commit", GitHubSubject()) == "commit"
-    assert _notification_kind("CheckSuite", GitHubSubject()) == "notification"
+    assert _notification_kind("CheckSuite", GitHubSubject()) == "workflow"
+    assert _notification_kind("WorkflowRun", GitHubSubject()) == "workflow"
 
 
 def test_null_url_uses_thread_id() -> None:
@@ -100,7 +101,76 @@ def test_null_url_uses_thread_id() -> None:
     notification = poller._to_notification(thread)  # type: ignore[arg-type]
     assert notification is not None
     assert notification.id == 123
-    assert notification.kind == "notification"
+    assert notification.kind == "workflow"
+
+
+def test_workflow_item_carries_check_suite_metadata() -> None:
+    client = FakeClient([])
+    url = "https://api.github.com/repos/a/b/check-suites/7"
+    client.subjects[url] = GitHubSubject(
+        status="completed",
+        conclusion="failure",
+        head_branch="main",
+        head_sha="abcdef1234567890",
+        app="GitHub Actions",
+        check_runs_url=f"{url}/check-runs",
+    )
+    poller = GitHubPoller(GitHubAccount("pat"), client=client)
+    thread = {
+        "id": "123",
+        "reason": "ci_activity",
+        "subject": {
+            "title": "CI workflow run failed for main branch",
+            "type": "CheckSuite",
+            "url": url,
+        },
+        "repository": {"full_name": "a/b"},
+    }
+    item = poller._to_item(thread)  # type: ignore[arg-type]
+
+    assert item is not None
+    assert item.notification.kind == "workflow"
+    assert item.notification.label == "failure"
+    assert item.workflow == GitHubWorkflow(
+        app="GitHub Actions",
+        branch="main",
+        status="completed",
+        conclusion="failure",
+        sha="abcdef1234567890",
+        check_runs_url=f"{url}/check-runs",
+    )
+
+
+def test_workflow_metadata_survives_fetch_content_off() -> None:
+    client = FakeClient([])
+    url = "https://api.github.com/repos/a/b/check-suites/8"
+    client.subjects[url] = GitHubSubject(
+        status="completed",
+        conclusion="success",
+        head_branch="dev",
+        head_sha="1234567890abcdef",
+    )
+    poller = GitHubPoller(
+        GitHubAccount("pat"),
+        client=client,
+        fetch_content=False,
+    )
+    thread = {
+        "id": "124",
+        "subject": {
+            "title": "CI workflow run succeeded for dev",
+            "type": "CheckSuite",
+            "url": url,
+        },
+        "repository": {"full_name": "a/b"},
+    }
+    item = poller._to_item(thread)  # type: ignore[arg-type]
+
+    assert item is not None
+    assert item.notification.kind == "workflow"
+    assert item.workflow is not None
+    assert item.workflow.conclusion == "success"
+    assert item.workflow.branch == "dev"
 
 
 def test_item_carries_content_for_postprocessor() -> None:
@@ -332,6 +402,24 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(500, {"message": "boom"})
             else:
                 self._send(200, {"ok": True})
+        elif self.path == "/repos/a/b/check-suites/1":
+            self._send(
+                200,
+                {
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "head_branch": "main",
+                    "head_sha": "abcdef1234567890",
+                    "app": {
+                        "name": "GitHub Actions",
+                        "slug": "github-actions",
+                    },
+                    "check_runs_url": (
+                        f"http://127.0.0.1:{port}/repos/a/b/"
+                        "check-suites/1/check-runs"
+                    ),
+                },
+            )
         elif self.path.startswith("/repos/a/b/issues/1/comments?page=2"):
             self._send(
                 200,
@@ -380,6 +468,18 @@ def test_pagination_and_poll_interval(api_url: str) -> None:
     client = GitHubClient("pat", api_url=api_url, sleep=lambda _: None)
     assert client.notifications() == [{"id": "1"}, {"id": "2"}]
     assert client.poll_interval == 90
+
+
+def test_subject_parses_check_suite(api_url: str) -> None:
+    client = GitHubClient("pat", api_url=api_url, sleep=lambda _: None)
+    subject = client.subject(f"{api_url}/repos/a/b/check-suites/1")
+
+    assert subject.status == "completed"
+    assert subject.conclusion == "failure"
+    assert subject.head_branch == "main"
+    assert subject.head_sha == "abcdef1234567890"
+    assert subject.app == "GitHub Actions"
+    assert subject.check_runs_url.endswith("/check-suites/1/check-runs")
 
 
 def test_pr_comments_merge_discussion_reviews_and_dedup() -> None:

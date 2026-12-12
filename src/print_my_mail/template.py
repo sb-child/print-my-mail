@@ -44,7 +44,8 @@
     )
 
 `GitHubItem` 的上下文字段：`reason`、`updated_at`、`url`、
-`latest_comment_url`、`body`、`latest_comment_body`、`comments`、`content`。
+`latest_comment_url`、`body`、`latest_comment_body`、`comments`、`content`、
+`workflow`。
 `comments` 是完整的评论列表（作者 + 正文），通常由 GitHub 抓取后交给
 `PostProcessor` 作为上下文；`content` 默认空，通常由 `PostProcessor`
 填写后打印在通知下面。
@@ -76,6 +77,7 @@ GitHubKind = Literal[
     "pr-closed",
     "release",
     "commit",
+    "workflow",
     "notification",
 ]
 _GITHUB_KINDS: tuple[GitHubKind, ...] = (
@@ -86,6 +88,7 @@ _GITHUB_KINDS: tuple[GitHubKind, ...] = (
     "pr-closed",
     "release",
     "commit",
+    "workflow",
     "notification",
 )
 
@@ -103,6 +106,7 @@ class GitHubNotification:
     - `pr-closed`: 已关闭但未合并的 PR
     - `release`: Release
     - `commit`: Commit
+    - `workflow`: GitHub Actions 等工作流（CheckSuite）
     - `notification`: 其他类型的 GitHub 通知
     """
 
@@ -123,6 +127,18 @@ class GitHubComment:
 
 
 @dataclass(frozen=True)
+class GitHubWorkflow:
+    """一次 GitHub Actions 工作流运行（CheckSuite）的元数据。"""
+
+    app: str = ""
+    branch: str = ""
+    status: str = ""
+    conclusion: str = ""
+    sha: str = ""
+    check_runs_url: str = ""
+
+
+@dataclass(frozen=True)
 class GitHubItem:
     """一条 GitHub 通知及打印/后处理上下文。
 
@@ -136,7 +152,8 @@ class GitHubItem:
     - `body`：Issue / PR / Release 等资源正文；
     - `latest_comment_body`：最新评论正文；
     - `comments`：完整的评论列表，包含作者、正文和 UTC+8 时间；
-    - `content`：打印在通知下面的文本，默认空，通常由后处理器填写。
+    - `content`：打印在通知下面的文本，默认空，通常由后处理器填写；
+    - `workflow`：工作流通知的运行信息，非 workflow 通知为 `None`。
     """
 
     notification: GitHubNotification
@@ -148,6 +165,7 @@ class GitHubItem:
     latest_comment_body: str = ""
     comments: tuple[GitHubComment, ...] = ()
     content: str = ""
+    workflow: GitHubWorkflow | None = None
 
 
 def make_mail_tar(
@@ -247,6 +265,16 @@ def _github_items(
         kind = notification.kind
         if kind not in _GITHUB_KINDS:
             raise ValueError(f"未知的 GitHub 通知类型: {kind}")
+        workflow = None
+        if item.workflow is not None:
+            workflow = {
+                "app": item.workflow.app,
+                "branch": item.workflow.branch,
+                "status": item.workflow.status,
+                "conclusion": item.workflow.conclusion,
+                "sha": item.workflow.sha,
+                "check_runs_url": item.workflow.check_runs_url,
+            }
         data.append(
             {
                 "repo": notification.repo,
@@ -255,6 +283,7 @@ def _github_items(
                 "kind": kind,
                 "label": notification.label,
                 "content": item.content,
+                "workflow": workflow,
             }
         )
     return json.dumps(data, ensure_ascii=False)

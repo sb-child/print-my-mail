@@ -22,3 +22,21 @@
 #let wrap(x) = {
   x.codepoints().join(sym.zws)
 }
+
+#let status-text(s) = {
+  if s == "success" { "成功" }
+  else if s == "failure" { "失败" }
+  else if s == "cancelled" { "已取消" }
+  else if s == "skipped" { "已跳过" }
+  else if s == "timed_out" { "超时" }
+  else if s == "action_required" { "需要处理" }
+  else if s == "neutral" { "中性" }
+  else if s == "startup_failure" { "启动失败" }
+  else if s == "stale" { "过期" }
+  else if s == "queued" { "排队中" }
+  else if s == "in_progress" { "进行中" }
+  else if s == "waiting" { "等待中" }
+  else if s == "requested" { "已请求" }
+  else if s == "pending" { "等待中" }
+  else { s }
+}

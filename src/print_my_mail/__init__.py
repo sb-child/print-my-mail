@@ -31,6 +31,7 @@ from .template import (
     GitHubItem,
     GitHubKind,
     GitHubNotification,
+    GitHubWorkflow,
     make_github_tar,
     make_mail_tar,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "GitHubItem",
     "GitHubKind",
     "GitHubNotification",
+    "GitHubWorkflow",
     "MailAccount",
     "MailFolder",
     "MailItem",

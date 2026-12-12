@@ -2,9 +2,10 @@
 
 约定：
 - 自动分页、重试，并遵守 GitHub 的限流相关响应头；
-- 通知类型映射为 issue / pr / release / commit 等展示类型；
-- Release 右上角显示 tag 版本，Commit 显示短 SHA；
-- `GitHubItem` 保留正文、最新评论正文、reason 等上下文给 PostProcessor。
+- 通知类型映射为 issue / pr / release / commit / workflow 等展示类型；
+- Release 右上角显示 tag 版本，Commit 显示短 SHA，Workflow 显示结论/状态；
+- `GitHubItem` 保留正文、最新评论正文、reason、workflow 等上下文给
+  PostProcessor。
 
 用法::
 
@@ -44,6 +45,7 @@ from .template import (
     GitHubItem,
     GitHubKind,
     GitHubNotification,
+    GitHubWorkflow,
 )
 from .timeutil import iso_to_utc8
 
@@ -72,13 +74,19 @@ class GitHubError(RuntimeError):
 
 @dataclass(frozen=True)
 class GitHubSubject:
-    """GitHub issue/PR/评论等接口返回的正文信息。"""
+    """GitHub issue/PR/评论/CheckSuite 等接口返回的正文信息。"""
 
     state: str | None = None
     body: str = ""
     merged: bool = False
     tag_name: str = ""
     sha: str = ""
+    status: str = ""
+    conclusion: str = ""
+    head_branch: str = ""
+    head_sha: str = ""
+    app: str = ""
+    check_runs_url: str = ""
 
 
 class GitHubAPI(Protocol):
@@ -184,7 +192,7 @@ class GitHubClient:
         self._request("PATCH", f"/notifications/threads/{thread_id}")
 
     def subject(self, url: str) -> GitHubSubject:
-        """查询 issue/PR/评论等资源，返回 state 和正文。"""
+        """查询 issue/PR/评论/CheckSuite 等资源，返回展示需要的字段。"""
         data, _ = self._request("GET", url)
         if not isinstance(data, dict):
             return GitHubSubject()
@@ -193,15 +201,39 @@ class GitHubClient:
         merged_at = data.get("merged_at")
         tag_name = data.get("tag_name")
         sha = data.get("sha")
+        status = data.get("status")
+        conclusion = data.get("conclusion")
+        head_branch = data.get("head_branch")
+        head_sha = data.get("head_sha")
+        check_runs_url = data.get("check_runs_url")
         merged = data.get("merged")
         if not isinstance(merged, bool):
             merged = isinstance(merged_at, str) and bool(merged_at)
+
+        app_name = ""
+        app = data.get("app")
+        if isinstance(app, dict):
+            name = app.get("name")
+            slug = app.get("slug")
+            if isinstance(name, str):
+                app_name = name
+            elif isinstance(slug, str):
+                app_name = slug
+
         return GitHubSubject(
             state=state if isinstance(state, str) else None,
             body=body if isinstance(body, str) else "",
             merged=merged,
             tag_name=tag_name if isinstance(tag_name, str) else "",
             sha=sha if isinstance(sha, str) else "",
+            status=status if isinstance(status, str) else "",
+            conclusion=conclusion if isinstance(conclusion, str) else "",
+            head_branch=head_branch if isinstance(head_branch, str) else "",
+            head_sha=head_sha if isinstance(head_sha, str) else "",
+            app=app_name,
+            check_runs_url=(
+                check_runs_url if isinstance(check_runs_url, str) else ""
+            ),
         )
 
     def subject_state(self, url: str) -> str | None:
@@ -501,9 +533,26 @@ class GitHubPoller:
                 merged=subject_info.merged,
                 tag_name=subject_info.tag_name,
                 sha=subject_info.sha,
+                status=subject_info.status,
+                conclusion=subject_info.conclusion,
+                head_branch=subject_info.head_branch,
+                head_sha=subject_info.head_sha,
+                app=subject_info.app,
+                check_runs_url=subject_info.check_runs_url,
             )
 
         kind = _notification_kind(subject_type, subject_info)
+        workflow = None
+        if kind == "workflow":
+            workflow = GitHubWorkflow(
+                app=subject_info.app,
+                branch=subject_info.head_branch,
+                status=subject_info.status,
+                conclusion=subject_info.conclusion,
+                sha=subject_info.head_sha,
+                check_runs_url=subject_info.check_runs_url,
+            )
+
         number = _subject_number(url)
         if number is None:
             number = _thread_number(thread.get("id"))
@@ -512,7 +561,14 @@ class GitHubPoller:
             return None
 
         label = ""
-        if kind == "release":
+        if kind == "workflow":
+            label = (
+                subject_info.conclusion
+                or subject_info.status
+                or _short_sha(subject_info.head_sha)
+                or subject_info.head_branch
+            )
+        elif kind == "release":
             label = subject_info.tag_name
         elif kind == "commit":
             label = _short_sha(subject_info.sha or url)
@@ -565,6 +621,7 @@ class GitHubPoller:
             body=subject_info.body,
             latest_comment_body=latest_comment_body,
             comments=comments,
+            workflow=workflow,
         )
 
 
@@ -582,6 +639,8 @@ def _notification_kind(
         return "release"
     if subject_type == "Commit":
         return "commit"
+    if subject_type in ("CheckSuite", "WorkflowRun"):
+        return "workflow"
     return "notification"
 
 

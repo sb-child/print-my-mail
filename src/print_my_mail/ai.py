@@ -42,8 +42,8 @@
   或没有调用工具时，回退到原文的前 `max_chars` 个字符；
 - `token` 不会出现在 `repr` 或日志里。
 
-启用后邮件正文、GitHub 正文以及全部评论会发送到配置的接口，请确认
-端点可信；接口使用 Bearer token 鉴权。
+启用后邮件正文、GitHub 正文、全部评论以及 workflow 元数据会发送到配置的
+接口，请确认端点可信；接口使用 Bearer token 鉴权。
 
 也可以手动指定处理器::
 
@@ -149,6 +149,14 @@ class OpenAIPostProcessor:
                 ]
             elif item.latest_comment_body.strip():
                 content["latest_comment"] = item.latest_comment_body
+            if item.workflow is not None:
+                content["workflow"] = {
+                    "app": item.workflow.app,
+                    "branch": item.workflow.branch,
+                    "status": item.workflow.status,
+                    "conclusion": item.workflow.conclusion,
+                    "sha": item.workflow.sha,
+                }
             meta = {"type": notification.kind}
             if item.reason:
                 meta["reason"] = item.reason
@@ -156,17 +164,26 @@ class OpenAIPostProcessor:
                 meta["updated_at"] = item.updated_at
             if item.url:
                 meta["url"] = item.url
+            fallback = item.body or (
+                item.comments[-1].body
+                if item.comments
+                else item.latest_comment_body
+            )
+            if not fallback and item.workflow is not None:
+                fallback = " · ".join(
+                    part
+                    for part in (
+                        item.workflow.conclusion or item.workflow.status,
+                        item.workflow.branch,
+                    )
+                    if part
+                )
             answer = self._summarize(
                 kind="GitHub 通知",
                 title=(f"{notification.repo}#{notification.id} {notification.title}"),
                 meta=meta,
                 body=content,
-                fallback=item.body
-                or (
-                    item.comments[-1].body
-                    if item.comments
-                    else item.latest_comment_body
-                ),
+                fallback=fallback,
             )
             items.append(item if not answer else replace(item, content=answer))
         return replace(digest, items=tuple(items))

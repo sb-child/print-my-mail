@@ -51,9 +51,9 @@ class PostProcessor(Protocol):
         """
         处理一批 GitHub 通知。
 
-        `digest.items` 里包含标题、原因、issue/PR 正文以及完整评论列表
-        （`item.comments`，含作者和正文），可以给每条 item 设置 `content`，
-        打印时会显示在对应通知下面。
+        `digest.items` 里包含标题、原因、issue/PR 正文、完整评论列表
+        （`item.comments`，含作者和正文）以及工作流元数据（`item.workflow`），
+        可以给每条 item 设置 `content`，打印时会显示在对应通知下面。
         """
         ...
 

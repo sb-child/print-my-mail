@@ -10,7 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from print_my_mail import GitHubItem, GitHubNotification, make_github_tar, make_mail_tar
+from print_my_mail import (
+    GitHubItem,
+    GitHubNotification,
+    GitHubWorkflow,
+    make_github_tar,
+    make_mail_tar,
+)
 
 
 def _main_typ(tar: bytes) -> str:
@@ -45,17 +51,39 @@ def test_github_tar_contains_assets_and_items() -> None:
                 content="第一条摘要",
             ),
             GitHubItem(GitHubNotification("c/d", 2, "合并", "pr-merged")),
+            GitHubItem(
+                GitHubNotification("e/f", 3, "CI 失败", "workflow", label="failure"),
+                content="工作流摘要",
+                workflow=GitHubWorkflow(
+                    app="GitHub Actions",
+                    branch="main",
+                    status="completed",
+                    conclusion="failure",
+                    sha="abcdef1234567890",
+                    check_runs_url="https://api.github.com/check-runs",
+                ),
+            ),
         ],
     )
     with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
         names = set(archive.getnames())
-    assert {"main.typ", "common.typ", "github.svg", "issue.svg", "pr-merged.svg"} <= names
+    assert {
+        "main.typ",
+        "common.typ",
+        "github.svg",
+        "issue.svg",
+        "pr-merged.svg",
+        "action.svg",
+    } <= names
     text = _main_typ(tar)
     assert "#for entry in items" in text
     assert "a/b" in text
     assert "第一条摘要" in text
     assert "v1.2.3" in text
     assert "pr-merged" in text
+    assert "workflow" in text
+    assert "conclusion" in text
+    assert "abcdef1234567890" in text
 
 
 def test_github_tar_rejects_unknown_kind() -> None:
@@ -102,6 +130,16 @@ def test_rendered_templates_compile(tmp_path: Path) -> None:
                     content="摘要",
                 ),
                 GitHubItem(GitHubNotification("c/d", 2, "合并", "pr-merged")),
+                GitHubItem(
+                    GitHubNotification("e/f", 3, "CI 失败", "workflow"),
+                    workflow=GitHubWorkflow(
+                        app="GitHub Actions",
+                        branch="main",
+                        status="completed",
+                        conclusion="failure",
+                        sha="abcdef1234567890",
+                    ),
+                ),
             ],
         ),
     }

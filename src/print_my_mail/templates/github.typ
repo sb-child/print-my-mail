@@ -12,6 +12,7 @@
     kind: "issue",
     label: "",
     content: "示例摘要",
+    workflow: none,
   ),
   (
     repo: "ssss/repsssssssssssseeeeeeeeeeeesssssso",
@@ -20,9 +21,33 @@
     kind: "closed-issue",
     label: "",
     content: "示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要示例2摘要22222222222222222222",
+    workflow: none,
+  ),
+  (
+    repo: "owner/repo",
+    id: 2222222,
+    title: "CI workflow run failed for main branch",
+    kind: "workflow",
+    label: "failure",
+    content: "示例工作流摘要",
+    workflow: (
+      app: "GitHub Actions",
+      branch: "main",
+      status: "completed",
+      conclusion: "failure",
+      sha: "1234567890abcdef1234567890abcdef12345678",
+      check_runs_url: "",
+    ),
   ),
 )
 #let items = common.json-or(x: "{{items}}", def: demo-items)
+
+#let workflow-detail(w) = {
+  let parts = ()
+  if w.branch != "" { parts.push(w.branch) }
+  if w.sha != "" { parts.push(w.sha.slice(0, 7)) }
+  parts.join(" · ")
+}
 
 #let t(repo: str, id: int, title: str, kind: str, label: str) = {
   let closed = kind == "closed-issue" or kind == "pr-merged" or kind == "pr-closed"
@@ -40,20 +65,27 @@
     box(image("tag.svg", width: 8pt), baseline: 2pt)
   } else if kind == "commit" {
     box(image("commit.svg", width: 8pt), baseline: 2pt)
+  } else if kind == "workflow" {
+    box(image("action.svg", width: 8pt), baseline: 2pt)
   } else if kind == "notification" {
     box(image("bell-dot.svg", width: 8pt), baseline: 2pt)
   } else {
     panic("unknown kind: " + kind)
   }
 
- set par(leading: 0.3em)
+  set par(leading: 0.3em)
   let txt(x) = if closed {
     strike(text(common.wrap(x), size: 6pt, weight: "bold"))
   } else {
     text(common.wrap(x), size: 6pt, weight: "bold")
   }
 
-  let right_text = if label != "" { label } else { "#" + str(id) }
+  let raw_right_text = if label != "" { label } else { "#" + str(id) }
+  let right_text = if kind == "workflow" {
+    common.status-text(raw_right_text)
+  } else {
+    raw_right_text
+  }
   align(right)[#txt(right_text)]
   v(-14pt)
   [
@@ -63,11 +95,24 @@
   ]
 }
 
-#let card(repo: str, id: int, title: str, kind: str, label: str, content: str) = {
+#let card(
+  repo: str,
+  id: int,
+  title: str,
+  kind: str,
+  label: str,
+  content: str,
+  workflow: none,
+) = {
+  let detail = if workflow != none { workflow-detail(workflow) } else { "" }
   [
     #v(-6pt)
     #box(fill: rgb("#cccccc"), width: 100%, inset: 2pt)[
       #t(repo: repo, id: id, title: title, kind: kind, label: label)
+      #if detail != "" [
+        #v(-4pt)
+        #text(size: 5.5pt, weight: "bold")[#detail]
+      ]
     ]
     #v(-4pt)
     #text(

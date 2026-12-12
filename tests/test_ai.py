@@ -16,6 +16,7 @@ from print_my_mail import (
     GitHubDigest,
     GitHubItem,
     GitHubNotification,
+    GitHubWorkflow,
     MailItem,
 )
 from print_my_mail.ai import (
@@ -346,6 +347,67 @@ def test_github_sets_content_per_item(monkeypatch: Any) -> None:
         {"author": "bob", "body": "评论 B"},
     ]
     assert "latest_comment" not in prompt["content"]
+
+
+def test_github_workflow_metadata_in_prompt(monkeypatch: Any) -> None:
+    processor, completions, _ = _setup(
+        monkeypatch,
+        [_tool_reply("CI 失败")],
+    )
+    digest = GitHubDigest(
+        (
+            GitHubItem(
+                GitHubNotification(
+                    "owner/repo",
+                    3,
+                    "CI workflow run failed",
+                    "workflow",
+                    label="failure",
+                ),
+                workflow=GitHubWorkflow(
+                    app="GitHub Actions",
+                    branch="main",
+                    status="completed",
+                    conclusion="failure",
+                    sha="abcdef1234567890",
+                ),
+            ),
+        )
+    )
+    result = processor.github(digest)
+
+    assert result.items[0].content == "CI 失败"
+    prompt = json.loads(completions.calls[0]["messages"][1]["content"])
+    assert prompt["meta"]["type"] == "workflow"
+    assert prompt["content"]["workflow"] == {
+        "app": "GitHub Actions",
+        "branch": "main",
+        "status": "completed",
+        "conclusion": "failure",
+        "sha": "abcdef1234567890",
+    }
+
+
+def test_workflow_fallback_uses_status_and_branch(monkeypatch: Any) -> None:
+    processor, _, _ = _setup(
+        monkeypatch,
+        [SDKOpenAIError("boom")],
+    )
+    digest = GitHubDigest(
+        (
+            GitHubItem(
+                GitHubNotification("owner/repo", 3, "CI failed", "workflow"),
+                workflow=GitHubWorkflow(
+                    branch="main",
+                    status="completed",
+                    conclusion="failure",
+                ),
+            ),
+        )
+    )
+    result = processor.github(digest)
+
+    assert result.items[0].content == "failure · main"
 
 
 def test_api_error_falls_back_to_truncated_body(monkeypatch: Any) -> None:
