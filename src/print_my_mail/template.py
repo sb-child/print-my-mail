@@ -2,7 +2,23 @@
 
 - 模板从包内 `templates/` 读取，安装后也能使用；
 - 邮件和 GitHub 的时间统一按 UTC+8 输出；
-- GitHub 的每条通知通过 `#item(...)` 生成，支持单独的内容字段。
+- 模板里的动态字段写成 `"{{key}}"`，必须独占一个 Typst 字符串字面量；
+- `templates/common.typ` 放公共函数，`mail.typ` / `github.typ` 是入口模板；
+- 入口模板带示例默认值，可以直接 `typst compile` 预览；
+- GitHub 通知列表以 JSON 注入，布局全部在 `github.typ` 里编辑。
+
+模板目录::
+
+    templates/
+      common.typ      # 公共函数
+      mail.typ        # 邮件入口
+      github.typ      # GitHub 通知入口
+      *.svg
+
+直接预览模板::
+
+    typst compile src/print_my_mail/templates/mail.typ /tmp/mail.pdf
+    typst compile src/print_my_mail/templates/github.typ /tmp/github.pdf
 
 生成 tar 包::
 
@@ -37,6 +53,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import tarfile
 from dataclasses import dataclass
@@ -48,7 +65,8 @@ from typing import Iterable, Literal
 from .timeutil import to_utc8
 
 _TEMPLATE_NAME = "main.typ"
-_PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
+_TEMPLATE_SOURCES = {"mail": "mail.typ", "github": "github.typ"}
+_PLACEHOLDER_RE = re.compile(r'"\{\{(\w+)\}\}"')
 
 GitHubKind = Literal[
     "issue",
@@ -136,23 +154,20 @@ def make_mail_tar(
     recp: str, sender: str, t: datetime, title: str, sender_name: str, content: str
 ) -> bytes:
     """
-    通过模板 `templates/mail/main.typ` 制作邮件tar包
+    通过模板 `templates/mail.typ` 制作邮件 tar 包。
     """
-    template_dir = _template_dir("mail")
     rendered = _render(
-        template_dir,
+        "mail",
         {
-            "recp": _escape_typst_string(recp),
-            "sender": _escape_typst_string(sender),
-            "time": _escape_typst_string(
-                to_utc8(t).strftime("%Y/%m/%d %H:%M:%S")
-            ),
-            "title": _escape_typst_string(title),
-            "sender_name": _escape_typst_string(sender_name),
-            "content": _escape_typst_string(content),
+            "recp": recp,
+            "sender": sender,
+            "time": to_utc8(t).strftime("%Y/%m/%d %H:%M:%S"),
+            "title": title,
+            "sender_name": sender_name,
+            "content": content,
         },
     )
-    return _make_tar(template_dir, rendered)
+    return _make_tar(rendered)
 
 
 def make_github_tar(
@@ -160,37 +175,57 @@ def make_github_tar(
     items: Iterable[GitHubItem | GitHubNotification],
 ) -> bytes:
     """
-    通过模板 `templates/github/main.typ` 制作 GitHub 通知tar包
+    通过模板 `templates/github.typ` 制作 GitHub 通知 tar 包。
     """
-    template_dir = _template_dir("github")
     rendered = _render(
-        template_dir,
+        "github",
         {
-            "time": _escape_typst_string(
-                to_utc8(t).strftime("%Y/%m/%d %H:%M:%S")
-            ),
+            "time": to_utc8(t).strftime("%Y/%m/%d %H:%M:%S"),
             "items": _github_items(items),
         },
     )
-    return _make_tar(template_dir, rendered)
+    return _make_tar(rendered)
 
 
-def _render(template_dir: Traversable, values: dict[str, str]) -> str:
-    template = (template_dir / _TEMPLATE_NAME).read_text(encoding="utf-8")
-    return _PLACEHOLDER_RE.sub(lambda match: _value(values, match), template)
+def _render(source_name: str, values: dict[str, str]) -> str:
+    """严格替换入口模板里的 `"{{key}}"` 占位符。"""
+    template_dir = _template_dir()
+    source = _TEMPLATE_SOURCES[source_name]
+    template = (template_dir / source).read_text(encoding="utf-8")
+
+    matches = list(_PLACEHOLDER_RE.finditer(template))
+    if template.count("{{") != len(matches):
+        raise ValueError(
+            f'模板 {source} 中存在未写成 "{{{{key}}}}" 的占位符'
+        )
+    for match in matches:
+        key = match.group(1)
+        if key not in values:
+            raise ValueError(f"模板 {source} 缺少变量: {key}")
+
+    return _PLACEHOLDER_RE.sub(
+        lambda match: _typst_string(values[match.group(1)]),
+        template,
+    )
 
 
-def _make_tar(template_dir: Traversable, rendered: str) -> bytes:
+def _make_tar(rendered: str) -> bytes:
+    """把渲染后的入口模板、`common.typ` 和图片打成 tar。"""
+    template_dir = _template_dir()
+    files: dict[str, bytes] = {_TEMPLATE_NAME: rendered.encode("utf-8")}
+    for path in sorted(template_dir.iterdir(), key=lambda item: item.name):
+        if not path.is_file():
+            continue
+        if path.name in _TEMPLATE_SOURCES.values() or path.name.endswith(
+            (".py", ".pyc")
+        ):
+            continue
+        files[path.name] = path.read_bytes()
+
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        for path in sorted(template_dir.iterdir(), key=lambda item: item.name):
-            if not path.is_file():
-                continue
-            if path.name == _TEMPLATE_NAME:
-                data = rendered.encode("utf-8")
-            else:
-                data = path.read_bytes()
-            info = tarfile.TarInfo(path.name)
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
             info.size = len(data)
             info.mode = 0o644
             info.mtime = 0
@@ -204,41 +239,56 @@ def _make_tar(template_dir: Traversable, rendered: str) -> bytes:
 def _github_items(
     entries: Iterable[GitHubItem | GitHubNotification],
 ) -> str:
-    chunks = []
+    """把通知列表序列化成 JSON，交给 `github.typ` 循环渲染。"""
+    data = []
     for entry in entries:
         item = entry if isinstance(entry, GitHubItem) else GitHubItem(entry)
         notification = item.notification
         kind = notification.kind
         if kind not in _GITHUB_KINDS:
             raise ValueError(f"未知的 GitHub 通知类型: {kind}")
-        chunks.append(
-            "#item(\n"
-            f'  repo: "{_escape_typst_string(notification.repo)}",\n'
-            f"  id: {int(notification.id)},\n"
-            f'  title: "{_escape_typst_string(notification.title)}",\n'
-            f'  kind: "{kind}",\n'
-            f'  label: "{_escape_typst_string(notification.label)}",\n'
-            f'  content: "{_escape_typst_string(item.content)}",\n'
-            ")"
+        data.append(
+            {
+                "repo": notification.repo,
+                "id": int(notification.id),
+                "title": notification.title,
+                "kind": kind,
+                "label": notification.label,
+                "content": item.content,
+            }
         )
-    return "\n".join(chunks)
+    return json.dumps(data, ensure_ascii=False)
 
 
-def _value(values: dict[str, str], match: re.Match[str]) -> str:
-    name = match.group(1)
-    try:
-        return values[name]
-    except KeyError:
-        raise ValueError(f"模板中存在未知占位符: {{{{{name}}}}}") from None
+def _typst_string(text: str) -> str:
+    """把文本转成带引号的 Typst 字符串字面量。"""
+    return '"' + _escape_typst_string(text) + '"'
 
 
 def _escape_typst_string(text: str) -> str:
-    """转义 Typst 字符串字面量中的特殊字符，换行可以原样保留。"""
-    return text.replace("\r\n", "\n").replace("\\", "\\\\").replace('"', '\\"')
+    """按 Typst 字符串字面量规则转义特殊字符。"""
+    out = []
+    for char in text:
+        if char == "\\":
+            out.append("\\\\")
+        elif char == '"':
+            out.append('\\"')
+        elif char == "\n":
+            out.append("\\n")
+        elif char == "\r":
+            out.append("\\r")
+        elif char == "\t":
+            out.append("\\t")
+        elif ord(char) < 0x20:
+            out.append(f"\\u{{{ord(char):X}}}")
+        else:
+            out.append(char)
+    return "".join(out)
 
 
-def _template_dir(name: str) -> Traversable:
-    template_dir = resources.files("print_my_mail.templates") / name
-    if not (template_dir / _TEMPLATE_NAME).is_file():
-        raise FileNotFoundError(f"找不到模板: {name}/{_TEMPLATE_NAME}")
+def _template_dir() -> Traversable:
+    template_dir = resources.files("print_my_mail.templates")
+    for name in ("common.typ", *_TEMPLATE_SOURCES.values()):
+        if not (template_dir / name).is_file():
+            raise FileNotFoundError(f"找不到模板: {name}")
     return template_dir
