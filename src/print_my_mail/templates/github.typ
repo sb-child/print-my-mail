@@ -1,4 +1,5 @@
-#set page(width: 48mm, height: auto, margin: (top: 1mm, bottom: 1mm, left: 0.2mm, right: 0mm))
+#let head_width = sys.inputs.at("head_width", default: 48.576mm)
+#set page(width: head_width, height: auto, margin: (top: 1mm, bottom: 1mm, left: 0.2mm, right: 0mm))
 #set text(font: "LXGW WenKai GB", size: 8pt)
 #import "common.typ"
 
